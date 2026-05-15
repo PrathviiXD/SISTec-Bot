@@ -2,7 +2,7 @@ import os
 import faiss
 import numpy as np
 import pickle
-import google.generativeai as genai
+from google import genai
 from sentence_transformers import SentenceTransformer
 
 # Initialize Embedding Model
@@ -45,26 +45,58 @@ def load_vector_db(embeddings_dir="embeddings"):
         return index, chunks
     return None, None
 
-def retrieve(query, index, chunks, top_k=3):
+def retrieve(query, index, chunks, top_k=4, department_filter="All"):
     query_embedding = embedding_model.encode([query])
     query_embedding = np.array(query_embedding).astype('float32')
     
-    distances, indices = index.search(query_embedding, top_k)
+    # Search for more results initially to allow for metadata filtering
+    # Since our DB is small (hackathon scale), we can safely fetch a large number
+    search_k = min(1000, len(chunks))
+    distances, indices = index.search(query_embedding, search_k)
     
     results = []
-    for i in indices[0]:
+    for dist, i in zip(distances[0], indices[0]):
         if i != -1 and i < len(chunks):
-            results.append(chunks[i])
+            chunk = chunks[i].copy() # avoid modifying the original chunk permanently
+            
+            # FAISS L2 distance roughly ranges. A smaller distance is better.
+            # Pseudo confidence score mapping
+            confidence = max(0, min(100, int((1 - (dist / 2.0)) * 100)))
+            chunk["confidence"] = confidence
+            
+            # Apply department filtering if requested
+            if department_filter != "All":
+                filter_term = department_filter.lower()
+                text_lower = chunk["text"].lower()
+                source_lower = chunk["source"].lower()
+                
+                # Check if the department name appears in the source file name or chunk text
+                if filter_term not in text_lower and filter_term not in source_lower:
+                    # special case for CSE/AIML abbreviations
+                    abbreviations = {"computer science": ["cse"], "artificial intelligence": ["aiml"]}
+                    matched = False
+                    for full, abbrs in abbreviations.items():
+                        if filter_term in full or full in filter_term:
+                            for abbr in abbrs:
+                                if abbr in text_lower or abbr in source_lower:
+                                    matched = True
+                    if not matched:
+                        continue
+            
+            results.append(chunk)
+            if len(results) >= top_k:
+                break
             
     return results
 
 def get_gemini_response(query, context, api_key):
-    genai.configure(api_key=api_key)
-    model = genai.GenerativeModel('gemini-1.5-flash')
+    client = genai.Client(api_key=api_key)
     
-    prompt = f"""You are a helpful AI assistant for SISTec (Sagar Institute of Science and Technology). 
+    prompt = f"""You are a flagship AI assistant for SISTec (Sagar Institute of Science and Technology). 
+Your goal is to provide perfectly accurate, helpful, and highly professional answers based ONLY on the retrieved context.
+
 Use the following pieces of retrieved context to answer the user's question. 
-If the answer is not in the context, just say that you don't know based on the provided documents. Don't hallucinate.
+If the answer is not in the context, just say that you don't have enough verified information based on the provided documents. Don't hallucinate.
 
 Context:
 {context}
@@ -72,10 +104,16 @@ Context:
 Question:
 {query}
 
-Answer clearly and concisely.
+Formatting Instructions:
+- Answer clearly and concisely.
+- Use rich Markdown formatting (bolding, lists, headers) to make the answer look beautiful and readable.
+- If listing fees, courses, or timings, use bullet points or tables.
 """
     try:
-        response = model.generate_content(prompt)
+        response = client.models.generate_content(
+            model='gemini-flash-latest',
+            contents=prompt,
+        )
         return response.text
     except Exception as e:
         return f"Error connecting to Gemini API: {e}"
