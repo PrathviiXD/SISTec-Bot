@@ -99,7 +99,14 @@ st.markdown('<div class="sub-header">Ask anything about Sagar Institute of Scien
 with st.sidebar:
     st.image("https://www.sistec.ac.in/assets/images/logo.png", width=200) # Assuming this is a valid logo URL or use placeholder
     st.title("⚙️ Control Panel")
-    gemini_api_key = st.text_input("🔑 Gemini API Key", value="AIzaSyA5fcsNTG3luUsKg_1XMVkxijglRPC-fu8", type="password", help="Enter your Google Gemini API Key to power the AI")
+    import os
+    # Default to Streamlit secrets (Secure integration), fallback to env
+    try:
+        default_key = st.secrets["GEMINI_API_KEY"]
+    except Exception:
+        default_key = os.getenv("GEMINI_API_KEY", "")
+        
+    gemini_api_key = st.text_input("🔑 Gemini API Key", value=default_key, type="password", help="Enter your Google Gemini API Key to power the AI")
     
     st.markdown("### 🔎 Search Filters")
     department_filter = st.selectbox(
